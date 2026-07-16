@@ -499,7 +499,18 @@ echo view('admin/header');
 
                                         <div class="col-md-12">
                                             <label class="form-label">Eligibility (Exams)</label>
-                                            <input type="text" class="form-control" placeholder="Enter Exams (e.g., CBSE 12th, ISC)">
+                                            <select class="form-select" id="coursesEligibilityExams" name="eligibility_exams[]" multiple>
+                                                <option value="CAT">CAT</option>
+                                                <option value="XAT">XAT</option>
+                                                <option value="MAT">MAT</option>
+                                                <option value="CMAT">CMAT</option>
+                                                <option value="ATMA">ATMA</option>
+                                                <option value="GMAT">GMAT</option>
+                                                <option value="GRE">GRE</option>
+                                                <option value="NMAT">NMAT</option>
+                                                <option value="SNAP">SNAP</option>
+                                                <option value="CUET PG">CUET PG</option>
+                                            </select>
                                         </div>
 
                                         <div class="col-12">
@@ -528,6 +539,8 @@ echo view('admin/header');
     <!-- Summernote CSS and JS -->
     <link href="https://cdn.jsdelivr.net/npm/summernote@0.8.20/dist/summernote-lite.min.css" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/summernote@0.8.20/dist/summernote-lite.min.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 
     <script>
         // College Form JavaScript
@@ -579,6 +592,9 @@ echo view('admin/header');
 
                 // Courses
                 document.getElementById('coursesForm')?.addEventListener('submit', (e) => this.handleCoursesFormSubmit(e));
+                document.getElementById('coursesForm')?.addEventListener('reset', () => {
+                    $('#coursesEligibilityExams').val(null).trigger('change');
+                });
 
                 // Media type change
                 document.querySelector('.media-type').addEventListener('change', (e) => this.handleMediaTypeChange(e));
@@ -600,7 +616,19 @@ echo view('admin/header');
 
                     this.initSummernote('.editor-news-item');
                     this.initSummernote('.editor-whatsnew-item');
+                    this.initCoursesExamsSelect();
                 }, 100);
+            }
+
+            initCoursesExamsSelect() {
+                const examsSelect = document.getElementById('coursesEligibilityExams');
+                if (!examsSelect) return;
+
+                $(examsSelect).select2({
+                    placeholder: 'Select Exams',
+                    allowClear: true,
+                    width: '100%'
+                });
             }
 
             initSummernote(selector) {
@@ -1231,6 +1259,9 @@ echo view('admin/header');
                 if (!this.validateCoursesForm()) return;
 
                 const formData = new FormData(document.getElementById('coursesForm'));
+                const selectedExams = $('#coursesEligibilityExams').val() || [];
+                formData.delete('eligibility_exams[]');
+                formData.set('eligibility_exams', selectedExams.join(', '));
                 const submitBtn = document.querySelector('#coursesForm button[type="submit"]');
                 const editCourseId = document.querySelector('#coursesForm input[name="edit_course_id"]').value;
 
@@ -1247,6 +1278,7 @@ echo view('admin/header');
                         const message = editCourseId ? 'Course updated successfully!' : 'Course saved successfully!';
                         this.showAlert(message, 'success');
                         document.getElementById('coursesForm').reset();
+                        $('#coursesEligibilityExams').val(null).trigger('change');
                         document.querySelector('#coursesForm input[name="edit_course_id"]').value = '';
                         this.loadCoursesList();
                     } else {
@@ -1317,8 +1349,17 @@ echo view('admin/header');
                         document.querySelector('#coursesForm select[name="course_id"]').value = course.course_id;
                         document.querySelector('#coursesForm input[name="tuition_fees"]').value = course.tuition_fees;
                         document.querySelector('#coursesForm input[name="eligibility_graduation"]').value = course.eligibility_graduation;
-                        const examsInput = document.querySelector('#coursesForm input[name="eligibility_exams"]');
-                        if (examsInput) examsInput.value = course.eligibility_exams;
+                        const examsSelect = $('#coursesEligibilityExams');
+                        const exams = (course.eligibility_exams || '')
+                            .split(',')
+                            .map(exam => exam.trim())
+                            .filter(Boolean);
+                        exams.forEach(exam => {
+                            if (examsSelect.find(`option[value="${exam.replace(/"/g, '\\"')}"]`).length === 0) {
+                                examsSelect.append(new Option(exam, exam, false, false));
+                            }
+                        });
+                        examsSelect.val(exams).trigger('change');
                         document.querySelector('#coursesForm input[name="edit_course_id"]').value = courseId;
                         document.getElementById('coursesForm').scrollIntoView({ behavior: 'smooth' });
                         this.showAlert('Course loaded for editing', 'info');
