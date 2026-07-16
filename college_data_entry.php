@@ -499,7 +499,16 @@ echo view('admin/header');
 
                                         <div class="col-md-12">
                                             <label class="form-label">Eligibility (Exams)</label>
-                                            <input type="text" class="form-control" placeholder="Enter Exams (e.g., CBSE 12th, ISC)">
+                                            <select class="form-select exams-select" name="exam_ids[]" multiple
+                                                    data-placeholder="Select required exams">
+                                                <?php if (!empty($exams)) {
+                                                    foreach ($exams as $exam) { ?>
+                                                        <option value="<?php echo $exam['id']; ?>">
+                                                            <?php echo $exam['exam_name']; ?>
+                                                        </option>
+                                                    <?php }
+                                                } ?>
+                                            </select>
                                         </div>
 
                                         <div class="col-12">
@@ -525,8 +534,11 @@ echo view('admin/header');
 
     <?php echo view('admin/footer') ?>
 
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet">
+
     <!-- Summernote CSS and JS -->
     <link href="https://cdn.jsdelivr.net/npm/summernote@0.8.20/dist/summernote-lite.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/summernote@0.8.20/dist/summernote-lite.min.js"></script>
 
     <script>
@@ -541,6 +553,7 @@ echo view('admin/header');
 
             init() {
                 this.setupEventListeners();
+                this.initExamsSelect();
 
                 // If editing, enable all tabs and load data
                 if (this.isEditMode) {
@@ -578,7 +591,11 @@ echo view('admin/header');
                 document.getElementById('whatsnewForm')?.addEventListener('submit', (e) => this.handleWhatsNewFormSubmit(e));
 
                 // Courses
-                document.getElementById('coursesForm')?.addEventListener('submit', (e) => this.handleCoursesFormSubmit(e));
+                const coursesForm = document.getElementById('coursesForm');
+                coursesForm?.addEventListener('submit', (e) => this.handleCoursesFormSubmit(e));
+                coursesForm?.addEventListener('reset', () => {
+                    setTimeout(() => this.resetCoursesForm(), 0);
+                });
 
                 // Media type change
                 document.querySelector('.media-type').addEventListener('change', (e) => this.handleMediaTypeChange(e));
@@ -614,6 +631,37 @@ echo view('admin/header');
                         ['view', ['fullscreen', 'codeview']]
                     ]
                 });
+            }
+
+            initExamsSelect() {
+                const $examsSelect = $('#coursesForm .exams-select');
+
+                if ($examsSelect.length && $.fn.select2) {
+                    $examsSelect.select2({
+                        placeholder: $examsSelect.data('placeholder') || 'Select required exams',
+                        width: '100%'
+                    });
+                }
+            }
+
+            setSelectedExams(examIds = []) {
+                const examsSelect = document.querySelector('#coursesForm select[name="exam_ids[]"]');
+                if (!examsSelect) return;
+
+                const values = (examIds || []).map(String);
+
+                Array.from(examsSelect.options).forEach(option => {
+                    option.selected = values.includes(option.value);
+                });
+
+                if (window.jQuery && $.fn.select2) {
+                    $(examsSelect).trigger('change');
+                }
+            }
+
+            resetCoursesForm() {
+                document.querySelector('#coursesForm input[name="edit_course_id"]').value = '';
+                this.setSelectedExams([]);
             }
 
             onTabClick(e) {
@@ -1247,7 +1295,7 @@ echo view('admin/header');
                         const message = editCourseId ? 'Course updated successfully!' : 'Course saved successfully!';
                         this.showAlert(message, 'success');
                         document.getElementById('coursesForm').reset();
-                        document.querySelector('#coursesForm input[name="edit_course_id"]').value = '';
+                        this.resetCoursesForm();
                         this.loadCoursesList();
                     } else {
                         this.showAlert(res.message || 'Error saving course', 'danger');
@@ -1317,8 +1365,7 @@ echo view('admin/header');
                         document.querySelector('#coursesForm select[name="course_id"]').value = course.course_id;
                         document.querySelector('#coursesForm input[name="tuition_fees"]').value = course.tuition_fees;
                         document.querySelector('#coursesForm input[name="eligibility_graduation"]').value = course.eligibility_graduation;
-                        const examsInput = document.querySelector('#coursesForm input[name="eligibility_exams"]');
-                        if (examsInput) examsInput.value = course.eligibility_exams;
+                        this.setSelectedExams(course.exam_ids || []);
                         document.querySelector('#coursesForm input[name="edit_course_id"]').value = courseId;
                         document.getElementById('coursesForm').scrollIntoView({ behavior: 'smooth' });
                         this.showAlert('Course loaded for editing', 'info');

@@ -43,6 +43,68 @@ class Home extends BaseController
         echo view('web/index',$data);
         echo view('web/include/footer',$data);*/
     }
+
+    public function college_data_entry($id = null)
+    {
+        $college = null;
+        $isEditMode = false;
+        $title = 'Add College';
+
+        if ($id) {
+            $collegeBuilder = $this->db->table('adm__colleges')
+                ->where('id', $id);
+
+            if ($this->db->fieldExists('status', 'adm__colleges')) {
+                $collegeBuilder->where('status', 'active');
+            }
+
+            $college = $collegeBuilder->get()->getRowArray();
+
+            if ($college) {
+                $isEditMode = true;
+                $title = 'Edit College: ' . $college['college_name'];
+            } else {
+                session()->setFlashdata('error', 'College not found');
+                return redirect()->to('cp_admin/college_list');
+            }
+        }
+
+        $locations = $this->db->table('adm__location')
+            ->where('status', 'active')
+            ->get()
+            ->getResultArray();
+
+        $gallery_groups = $this->db->table('adm__gallery_group')
+            ->where('status', 'active')
+            ->get()
+            ->getResultArray();
+
+        $news_authors = $this->db->table('adm__news_author')
+            ->where('status', 'active')
+            ->get()
+            ->getResultArray();
+
+        $courses = $this->db->table('adm__course')
+            ->where('status', 'active')
+            ->get()
+            ->getResultArray();
+
+        $exams = $this->db->table('adm__exams')
+            ->where('status', 'active')
+            ->get()
+            ->getResultArray();
+
+        return view('admin/college_data_entry', [
+            'college' => $college,
+            'isEditMode' => $isEditMode,
+            'locations' => $locations,
+            'gallery_groups' => $gallery_groups,
+            'news_authors' => $news_authors,
+            'courses' => $courses,
+            'exams' => $exams,
+            'title' => $title,
+        ]);
+    }
     
     public function property_search_suggestion()
     {
@@ -931,7 +993,369 @@ class Home extends BaseController
     {
         echo view('web/newEmptyPHP');
     }
-    
+
+    public function save_college_course()
+    {
+        $table = $this->getCollegeCourseTableName();
+        if (!$this->db->tableExists($table)) {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'College course table not found',
+            ]);
+        }
+
+        $collegeId = (int) $this->request->getPost('college_id');
+        $courseId = (int) $this->request->getPost('course_id');
+        $editCourseId = (int) $this->request->getPost('edit_course_id');
+        $tuitionFees = trim((string) $this->request->getPost('tuition_fees'));
+        $eligibilityGraduation = trim((string) $this->request->getPost('eligibility_graduation'));
+        $examIds = $this->getRequestExamIds();
+        $examNames = $this->getExamNamesByIds($examIds);
+
+        if (!$collegeId || !$courseId || $tuitionFees === '' || $eligibilityGraduation === '') {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'Please fill in all required fields',
+            ]);
+        }
+
+        $tableFields = array_flip($this->db->getFieldNames($table));
+        $payload = [];
+        $fieldMap = [
+            'college_id' => $collegeId,
+            'course_id' => $courseId,
+            'tuition_fees' => $tuitionFees,
+            'eligibility_graduation' => $eligibilityGraduation,
+            'eligibility_exams' => implode(', ', $examNames),
+        ];
+
+        foreach ($fieldMap as $field => $value) {
+            if (isset($tableFields[$field])) {
+                $payload[$field] = $value;
+            }
+        }
+
+        $now = date('Y-m-d H:i:s');
+        if (!$editCourseId && isset($tableFields['created'])) {
+            $payload['created'] = $now;
+        }
+        if ($editCourseId && isset($tableFields['updated'])) {
+            $payload['updated'] = $now;
+        }
+        if (!$editCourseId && isset($tableFields['status'])) {
+            $payload['status'] = 'active';
+        }
+
+        try {
+            $builder = $this->db->table($table);
+
+            if ($editCourseId) {
+                $builder->where('id', $editCourseId)->update($payload);
+                $savedCourseId = $editCourseId;
+            } else {
+                $builder->insert($payload);
+                $savedCourseId = (int) $this->db->insertID();
+            }
+
+            $this->syncCollegeCourseExams($savedCourseId, $examIds);
+
+            return $this->response->setJSON([
+                'status' => true,
+                'course_id' => $savedCourseId,
+                'exam_ids' => $examIds,
+                'eligibility_exams' => implode(', ', $examNames),
+            ]);
+        } catch (\Throwable $e) {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'Unable to save course details',
+            ]);
+        }
+    }
+
+    public function get_college_courses($collegeId = null)
+    {
+        $collegeId = (int) ($collegeId ?? $this->request->getGet('college_id'));
+        $table = $this->getCollegeCourseTableName();
+
+        if (!$collegeId || !$this->db->tableExists($table)) {
+            return $this->response->setJSON([
+                'status' => false,
+                'courses' => [],
+            ]);
+        }
+
+        $courseFields = array_flip($this->db->getFieldNames($table));
+        $builder = $this->db->table($table . ' cc')
+            ->select('cc.*')
+            ->select('c.title AS course_name')
+            ->join('adm__course c', 'c.id = cc.course_id', 'left')
+            ->where('cc.college_id', $collegeId);
+
+        if (isset($courseFields['status'])) {
+            $builder->where('cc.status', 'active');
+        }
+
+        $courses = $builder->orderBy('cc.id', 'DESC')->get()->getResultArray();
+        foreach ($courses as &$course) {
+            $course = $this->appendCourseExamData($course);
+        }
+
+        return $this->response->setJSON([
+            'status' => true,
+            'courses' => $courses,
+        ]);
+    }
+
+    public function get_course_by_id($courseId = null)
+    {
+        $courseId = (int) ($courseId ?? $this->request->getGet('id'));
+        $table = $this->getCollegeCourseTableName();
+
+        if (!$courseId || !$this->db->tableExists($table)) {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'Course not found',
+            ]);
+        }
+
+        $courseFields = array_flip($this->db->getFieldNames($table));
+        $builder = $this->db->table($table)->where('id', $courseId);
+        if (isset($courseFields['status'])) {
+            $builder->where('status', 'active');
+        }
+
+        $course = $builder->get()->getRowArray();
+        if (!$course) {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'Course not found',
+            ]);
+        }
+
+        return $this->response->setJSON([
+            'status' => true,
+            'course' => $this->appendCourseExamData($course),
+        ]);
+    }
+
+    public function delete_college_course()
+    {
+        $payload = $this->request->getJSON(true) ?? [];
+        $courseId = (int) ($payload['id'] ?? $this->request->getPost('id'));
+        $table = $this->getCollegeCourseTableName();
+
+        if (!$courseId || !$this->db->tableExists($table)) {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'Course not found',
+            ]);
+        }
+
+        $this->purgeCollegeCourseExams($courseId);
+
+        $courseFields = array_flip($this->db->getFieldNames($table));
+        $builder = $this->db->table($table)->where('id', $courseId);
+
+        if (isset($courseFields['status'])) {
+            $result = $builder->update(['status' => 'inactive']);
+        } else {
+            $result = $builder->delete();
+        }
+
+        return $this->response->setJSON([
+            'status' => (bool) $result,
+            'message' => $result ? 'Course deleted successfully' : 'Unable to delete course',
+        ]);
+    }
+
+    public function save_college_course_exams($collegeCourseId = null)
+    {
+        $collegeCourseId = (int) ($collegeCourseId ?? $this->request->getPost('college_course_id'));
+        if (!$collegeCourseId) {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'College course id is required',
+            ]);
+        }
+
+        $examIds = $this->getRequestExamIds();
+        $this->syncCollegeCourseExams($collegeCourseId, $examIds);
+
+        return $this->response->setJSON([
+            'status' => true,
+            'exam_ids' => $examIds,
+            'exam_names' => $this->getExamNamesByIds($examIds),
+        ]);
+    }
+
+    public function get_college_course_exams($collegeCourseId = null)
+    {
+        $collegeCourseId = (int) ($collegeCourseId ?? $this->request->getGet('college_course_id'));
+        $examIds = $this->fetchCollegeCourseExamIds($collegeCourseId);
+
+        return $this->response->setJSON([
+            'status' => true,
+            'exam_ids' => $examIds,
+            'exam_names' => $this->getExamNamesByIds($examIds),
+        ]);
+    }
+
+    public function delete_college_course_exams($collegeCourseId = null)
+    {
+        $payload = $this->request->getJSON(true) ?? [];
+        $collegeCourseId = (int) ($collegeCourseId ?? $payload['college_course_id'] ?? $this->request->getPost('college_course_id'));
+
+        if (!$collegeCourseId) {
+            return $this->response->setJSON([
+                'status' => false,
+                'message' => 'College course id is required',
+            ]);
+        }
+
+        $this->purgeCollegeCourseExams($collegeCourseId);
+
+        return $this->response->setJSON([
+            'status' => true,
+        ]);
+    }
+
+    protected function getCollegeCourseTableName(): string
+    {
+        foreach (['adm__college_course', 'adm__college_courses'] as $table) {
+            if ($this->db->tableExists($table)) {
+                return $table;
+            }
+        }
+
+        return 'adm__college_course';
+    }
+
+    protected function ensureCollegeCourseExamsTable(): void
+    {
+        if ($this->db->tableExists('college_course_exams')) {
+            return;
+        }
+
+        $this->db->query("
+            CREATE TABLE IF NOT EXISTS `college_course_exams` (
+                `id` INT(11) NOT NULL AUTO_INCREMENT,
+                `college_course_id` INT(11) NOT NULL,
+                `exam_id` INT(11) NOT NULL,
+                `created` DATETIME NOT NULL,
+                PRIMARY KEY (`id`),
+                UNIQUE KEY `uniq_college_course_exam` (`college_course_id`, `exam_id`),
+                KEY `idx_college_course_id` (`college_course_id`),
+                KEY `idx_exam_id` (`exam_id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
+    }
+
+    protected function getRequestExamIds(): array
+    {
+        $examIds = $this->request->getPost('exam_ids');
+        if (!is_array($examIds)) {
+            return [];
+        }
+
+        $examIds = array_values(array_unique(array_filter(array_map('intval', $examIds))));
+        return array_values(array_filter($examIds));
+    }
+
+    protected function syncCollegeCourseExams(int $collegeCourseId, array $examIds): void
+    {
+        $this->ensureCollegeCourseExamsTable();
+        $this->purgeCollegeCourseExams($collegeCourseId);
+
+        if (empty($examIds)) {
+            return;
+        }
+
+        $rows = [];
+        $now = date('Y-m-d H:i:s');
+        foreach ($examIds as $examId) {
+            $rows[] = [
+                'college_course_id' => $collegeCourseId,
+                'exam_id' => $examId,
+                'created' => $now,
+            ];
+        }
+
+        $this->db->table('college_course_exams')->insertBatch($rows);
+    }
+
+    protected function fetchCollegeCourseExamIds(int $collegeCourseId): array
+    {
+        if (!$collegeCourseId) {
+            return [];
+        }
+
+        $this->ensureCollegeCourseExamsTable();
+        $rows = $this->db->table('college_course_exams')
+            ->select('exam_id')
+            ->where('college_course_id', $collegeCourseId)
+            ->orderBy('id', 'ASC')
+            ->get()
+            ->getResultArray();
+
+        return array_map('intval', array_column($rows, 'exam_id'));
+    }
+
+    protected function purgeCollegeCourseExams(int $collegeCourseId): void
+    {
+        if (!$collegeCourseId) {
+            return;
+        }
+
+        $this->ensureCollegeCourseExamsTable();
+        $this->db->table('college_course_exams')
+            ->where('college_course_id', $collegeCourseId)
+            ->delete();
+    }
+
+    protected function getExamNamesByIds(array $examIds): array
+    {
+        if (empty($examIds) || !$this->db->tableExists('adm__exams')) {
+            return [];
+        }
+
+        $builder = $this->db->table('adm__exams')
+            ->select('id, exam_name')
+            ->whereIn('id', $examIds);
+
+        if ($this->db->fieldExists('status', 'adm__exams')) {
+            $builder->where('status', 'active');
+        }
+
+        $rows = $builder->get()->getResultArray();
+        $examMap = [];
+        foreach ($rows as $row) {
+            $examMap[(int) $row['id']] = $row['exam_name'];
+        }
+
+        $examNames = [];
+        foreach ($examIds as $examId) {
+            if (isset($examMap[$examId])) {
+                $examNames[] = $examMap[$examId];
+            }
+        }
+
+        return $examNames;
+    }
+
+    protected function appendCourseExamData(array $course): array
+    {
+        $examIds = $this->fetchCollegeCourseExamIds((int) ($course['id'] ?? 0));
+        $examNames = $this->getExamNamesByIds($examIds);
+        $legacyExamText = trim((string) ($course['eligibility_exams'] ?? ''));
+
+        $course['exam_ids'] = $examIds;
+        $course['exam_names'] = $examNames;
+        $course['eligibility_exams'] = !empty($examNames) ? implode(', ', $examNames) : $legacyExamText;
+
+        return $course;
+    }
+     
     function success($data) {
         die(json_encode(array(
             "status" => "success",
